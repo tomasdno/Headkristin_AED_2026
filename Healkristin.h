@@ -52,4 +52,13 @@ void doTask5(UnionFind *uf,
              FILE *resultsFILE,
              int *firstOutput);
 
+void doTask6(UnionFind *uf,
+             No **grafo,
+             int *X,
+             int *Y,
+             int C,
+             int city,
+             FILE *resultsFILE,
+             int *firstOutput);
+
 #endif

@@ -288,6 +288,386 @@ void doTask5(UnionFind *uf, No **grafo, int *X, int *Y, int C, FILE *resultsFILE
     freeGrafo(ligacoes, C);
 }
 
+// ==================== TASK 6 (Estilo Lab06: Stack + DFS) ====================
+
+// Tal como no Lab06 (stack.c), criamos uma pilha simples para guardar estados
+typedef struct {
+    int top;
+    unsigned capacity;
+    void **array;
+} Stack;
+
+Stack* createStack(unsigned capacity) {
+    Stack *s = malloc(sizeof(Stack));
+    if (s == NULL) {
+        return NULL;
+    }
+    s->capacity = capacity;
+    s->top = -1;
+    s->array = malloc(capacity * sizeof(void*));
+    if (s->array == NULL) {
+        free(s);
+        return NULL;
+    }
+    return s;
+}
+
+int isEmpty(Stack *s) {
+    return s->top == -1;
+}
+
+void push(Stack *s, void *item) {
+    if (s->top == (int)s->capacity - 1) {
+        return;
+    }
+    s->array[++s->top] = item;
+}
+
+void* pop(Stack *s) {
+    if (isEmpty(s)) {
+        return NULL;
+    }
+    return s->array[s->top--];
+}
+
+void deleteStack(Stack *s) {
+    free(s->array);
+    free(s);
+}
+
+// Estrutura que guarda uma ligacao (cabo novo) que a equipa tem de reparar
+typedef struct {
+    int a;
+    int b;
+    double dist;
+} Cabo;
+
+// Tal como o Board no Lab06 (board.c), o Estado guarda a situacao atual da procura:
+// - onde a equipa esta (cidadeAtual)
+// - que cabos ja reparou (usado[]) e por que ordem/sentido (ordem[], sentido[])
+// - qual foi a ultima jogada tentada neste nivel (lastplay), para o getNewMove saber continuar
+typedef struct {
+    int cidadeAtual;
+    int reparados;       // equivalente ao queensPlaced do Lab06
+    double extra;        // distancia extra percorrida sem por cabo
+    int lastplay;        // equivalente ao lastplay do Lab06 (-1 no inicio; 0..2*M-1)
+    int *usado;          // 1 se o cabo i ja foi reparado, 0 se nao
+    int *ordem;          // indice dos cabos pela ordem em que foram reparados
+    int *sentido;        // 0 se reparou de a->b, 1 se reparou de b->a
+} Estado;
+
+// Equivalente ao initBoard() do Lab06
+Estado* initEstado(int M, int startCity) {
+    Estado *e = malloc(sizeof(Estado));
+    if (e == NULL) {
+        return NULL;
+    }
+    e->cidadeAtual = startCity;
+    e->reparados = 0;
+    e->extra = 0.0;
+    e->lastplay = -1;
+    e->usado = calloc(M, sizeof(int));
+    e->ordem = calloc(M, sizeof(int));
+    e->sentido = calloc(M, sizeof(int));
+    if (e->usado == NULL || e->ordem == NULL || e->sentido == NULL) {
+        free(e->usado);
+        free(e->ordem);
+        free(e->sentido);
+        free(e);
+        return NULL;
+    }
+    return e;
+}
+
+// Equivalente ao copyBoard() do Lab06
+Estado* copyEstado(Estado *orig, int M) {
+    Estado *copy = initEstado(M, orig->cidadeAtual);
+    if (copy == NULL) {
+        return NULL;
+    }
+    copy->reparados = orig->reparados;
+    copy->extra = orig->extra;
+    copy->lastplay = orig->lastplay;
+    for (int i = 0; i < M; i++) {
+        copy->usado[i] = orig->usado[i];
+        copy->ordem[i] = orig->ordem[i];
+        copy->sentido[i] = orig->sentido[i];
+    }
+    return copy;
+}
+
+// Equivalente ao deleteBoard() do Lab06
+void deleteEstado(Estado *e) {
+    if (e == NULL) {
+        return;
+    }
+    free(e->usado);
+    free(e->ordem);
+    free(e->sentido);
+    free(e);
+}
+
+// Equivalente ao allQueensPlaced() do Lab06: verifica se todos os M cabos ja foram reparados
+int allCabosReparados(Estado *e, int M) {
+    return e->reparados == M;
+}
+
+// Equivalente ao getNewBoardMove() do Lab06:
+// Procura a proxima jogada disponivel a partir de lastplay + 1.
+// Cada cabo k tem 2 formas de ser reparado:
+//   jogada 2*k     -> ir para cabo[k].a e reparar ate cabo[k].b (sentido 0)
+//   jogada 2*k + 1 -> ir para cabo[k].b e reparar ate cabo[k].a (sentido 1)
+int getNewMove(Estado *e, int M, int *newplay) {
+    for (int p = e->lastplay + 1; p < 2 * M; p++) {
+        int caboIdx = p / 2;
+        if (!e->usado[caboIdx]) {
+            *newplay = p;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+// Equivalente ao makeBoardMove() do Lab06:
+// Faz uma copia do estado atual e aplica a jogada (repara o cabo escolhido)
+Estado* makeMove(Estado *e, int M, int play, Cabo *cabos, int *X, int *Y) {
+    Estado *novo = copyEstado(e, M);
+    if (novo == NULL) {
+        return NULL;
+    }
+    int k = play / 2;
+    int dir = play % 2; // 0: a -> b, 1: b -> a
+
+    int inicioCabo = (dir == 0) ? cabos[k].a : cabos[k].b;
+    int fimCabo    = (dir == 0) ? cabos[k].b : cabos[k].a;
+
+    // se nao estamos no inicio do cabo, temos de viajar ate la (distancia extra)
+    if (novo->cidadeAtual != inicioCabo) {
+        novo->extra += sqrt((double)distancia2(novo->cidadeAtual, inicioCabo, X, Y));
+    }
+
+    // reparar o cabo k
+    novo->usado[k] = 1;
+    novo->ordem[novo->reparados] = k;
+    novo->sentido[novo->reparados] = dir;
+    novo->reparados++;
+    novo->cidadeAtual = fimCabo;
+    novo->lastplay = -1; // no novo estado ainda nao tentamos nenhuma jogada seguinte
+
+    return novo;
+}
+
+// Equivalente ao thereisHope() do Lab06:
+// Se a distancia extra que ja gastamos for maior ou igual a melhor solucao encontrada
+// ate agora (melhorExtra), nao vale a pena continuar por este caminho!
+int thereisHope(Estado *e, double melhorExtra) {
+    return e->extra < melhorExtra;
+}
+
+// Calcula os mesmos cabos novos da Task5 (com o algoritmo de Prim) e guarda-os num vetor
+Cabo* calcularCabosTask5(UnionFind *uf, No **grafo, int *X, int *Y, int C, int *numCabos) {
+    *numCabos = 0;
+
+    long long *custo = malloc((C + 1) * sizeof(long long));
+    int *pai = malloc((C + 1) * sizeof(int));
+    int *naArvore = calloc(C + 1, sizeof(int));
+    Cabo *cabos = malloc(C * sizeof(Cabo));
+
+    if (custo == NULL || pai == NULL || naArvore == NULL || cabos == NULL) {
+        free(custo);
+        free(pai);
+        free(naArvore);
+        free(cabos);
+        return NULL;
+    }
+
+    for (int i = 1; i <= C; i++) {
+        custo[i] = LLONG_MAX;
+        pai[i] = 0;
+    }
+    custo[1] = 0;
+
+    for (int passo = 0; passo < C; passo++) {
+        int v = 0;
+        for (int i = 1; i <= C; i++) {
+            if (!naArvore[i] && (v == 0 || custo[i] < custo[v])) {
+                v = i;
+            }
+        }
+        naArvore[v] = 1;
+
+        if (pai[v] != 0 && findroot(uf, v) != findroot(uf, pai[v])) {
+            int a = (pai[v] < v) ? pai[v] : v;
+            int b = (pai[v] < v) ? v : pai[v];
+            cabos[*numCabos].a = a;
+            cabos[*numCabos].b = b;
+            cabos[*numCabos].dist = sqrt((double)custo[v]);
+            (*numCabos)++;
+        }
+
+        for (No *aux = grafo[v]; aux != NULL; aux = aux->next) {
+            int w = aux->city;
+            if (!naArvore[w]) {
+                custo[w] = 0;
+                pai[w] = v;
+            }
+        }
+
+        for (int w = 1; w <= C; w++) {
+            if (naArvore[w]) {
+                continue;
+            }
+            long long d = distancia2(v, w, X, Y);
+            if (d < custo[w]) {
+                custo[w] = d;
+                pai[w] = v;
+            }
+        }
+    }
+
+    free(custo);
+    free(pai);
+    free(naArvore);
+    return cabos;
+}
+
+// Equivalente ao DFS() do Lab06 (dfs.c):
+// Usa uma pilha (Stack) para explorar a arvore de possiveis ordens de reparacao dos cabos
+Estado* DFS_Task6(int M, int startCity, Cabo *cabos, int *X, int *Y, double *melhorExtraOut) {
+    Stack *stack = createStack(M + 2);
+    if (stack == NULL) {
+        return NULL;
+    }
+
+    Estado *inicial = initEstado(M, startCity);
+    if (inicial == NULL) {
+        deleteStack(stack);
+        return NULL;
+    }
+
+    push(stack, inicial);
+
+    Estado *melhorSolucao = NULL;
+    double melhorExtra = 1e18; // infinito inicial
+
+    while (!isEmpty(stack)) {
+        Estado *current = (Estado*)pop(stack);
+
+        while (1) {
+            // Ja reparamos todos os cabos? (como allQueensPlaced no Lab06)
+            if (allCabosReparados(current, M)) {
+                double extraFinal = current->extra;
+                // somar a viagem de regresso a cidade de partida
+                if (current->cidadeAtual != startCity) {
+                    extraFinal += sqrt((double)distancia2(current->cidadeAtual, startCity, X, Y));
+                }
+
+                if (extraFinal < melhorExtra) {
+                    melhorExtra = extraFinal;
+                    if (melhorSolucao != NULL) {
+                        deleteEstado(melhorSolucao);
+                    }
+                    melhorSolucao = copyEstado(current, M);
+                }
+
+                // ja chegamos ao fim deste ramo, libertamos e voltamos atras na pilha
+                deleteEstado(current);
+                break;
+            }
+
+            // Procurar proxima jogada neste estado
+            int play;
+            int thereArePlaysToMake = getNewMove(current, M, &play);
+
+            if (thereArePlaysToMake == 0) {
+                // Nao ha mais jogadas neste estado: limpamos e recuamos (backtrack)
+                deleteEstado(current);
+                break;
+            } else {
+                // Registar que esta jogada ja foi tentada neste estado (boardSetLastPlay do Lab06)
+                current->lastplay = play;
+
+                // Fazer a jogada num novo estado (makeBoardMove do Lab06)
+                Estado *nextEstado = makeMove(current, M, play, cabos, X, Y);
+
+                // Verificar se vale a pena continuar por este ramo (thereisHope do Lab06)
+                if (!thereisHope(nextEstado, melhorExtra)) {
+                    deleteEstado(nextEstado);
+                } else {
+                    // Guardamos o estado atual na pilha para tentar outras jogadas depois
+                    // e avancamos em profundidade para o nextEstado
+                    push(stack, current);
+                    current = nextEstado;
+                }
+            }
+        }
+    }
+
+    deleteStack(stack);
+    *melhorExtraOut = melhorExtra;
+    return melhorSolucao;
+}
+
+void doTask6(UnionFind *uf, No **grafo, int *X, int *Y, int C, int city, FILE *resultsFILE, int *firstOutput) {
+    if (!*firstOutput) {
+        fprintf(resultsFILE, "\n");
+    }
+    *firstOutput = 0;
+
+    // Se a cidade nao existe ou se so ha 1 cluster (nao ha cabos a reparar) -> problema mal definido (-2)
+    if (city < 1 || city > C || uf->count == 1) {
+        fprintf(resultsFILE, "Task6 %d -2\n", city);
+        return;
+    }
+
+    int M = 0;
+    Cabo *cabos = calcularCabosTask5(uf, grafo, X, Y, C, &M);
+    if (cabos == NULL || M == 0) {
+        free(cabos);
+        fprintf(resultsFILE, "Task6 %d -2\n", city);
+        return;
+    }
+
+    double melhorExtra = 0.0;
+    Estado *solucao = DFS_Task6(M, city, cabos, X, Y, &melhorExtra);
+    if (solucao == NULL) {
+        free(cabos);
+        fprintf(resultsFILE, "Task6 %d -2\n", city);
+        return;
+    }
+
+    // Escrever cabeçalho: Task6 <distancia adicional sem cabo>
+    fprintf(resultsFILE, "Task6 %.2f\n", melhorExtra);
+
+    // Imprimir todos os passos do percurso pela ordem em que a equipa viaja
+    int atual = city;
+    for (int i = 0; i < M; i++) {
+        int k = solucao->ordem[i];
+        int dir = solucao->sentido[i];
+        int inicioCabo = (dir == 0) ? cabos[k].a : cabos[k].b;
+        int fimCabo    = (dir == 0) ? cabos[k].b : cabos[k].a;
+
+        // 1) Se nao estamos no inicio do cabo, imprimir passo de transicao ate la
+        if (atual != inicioCabo) {
+            double dTrans = sqrt((double)distancia2(atual, inicioCabo, X, Y));
+            fprintf(resultsFILE, "%d %d %.2f\n", atual, inicioCabo, dTrans);
+        }
+
+        // 2) Imprimir o passo de restauro do cabo
+        fprintf(resultsFILE, "%d %d %.2f\n", inicioCabo, fimCabo, cabos[k].dist);
+        atual = fimCabo;
+    }
+
+    // 3) Se no fim nao estamos na cidade de partida, imprimir viagem de regresso
+    if (atual != city) {
+        double dRegresso = sqrt((double)distancia2(atual, city, X, Y));
+        fprintf(resultsFILE, "%d %d %.2f\n", atual, city, dRegresso);
+    }
+
+    deleteEstado(solucao);
+    free(cabos);
+}
+
 
 int main(int argc, char *argv[]){
      //-------Invocação:1.2------//
@@ -583,6 +963,14 @@ int firstOutput = 1;
             //-----Task5 5.1.1-----//
             doTask5(&uf, grafo, X, Y, C, resultsFILE, &firstOutput);
             //-----Fim Task5-----//
+        }
+        else if (strcmp(task, "Task6")==0) {
+            if (n != 2) {
+                continue;
+            }
+            //-----Task6 5.1.2-----//
+            doTask6(&uf, grafo, X, Y, C, city, resultsFILE, &firstOutput);
+            //-----Fim Task6-----//
         }
         else {
         }
